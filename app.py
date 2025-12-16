@@ -1,6 +1,8 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 from datetime import date
 
 # Configuração da Página
@@ -21,8 +23,6 @@ anexo = st.sidebar.selectbox("Anexo de Tributação", ["Anexo I (Comércio)", "A
 
 st.sidebar.header("2. Parâmetros da Reforma")
 aliq_ibs_cbs = st.sidebar.number_input("Alíquota de Ref. IBS/CBS (Futuro)", value=26.5, help="Estimativa da alíquota cheia do novo sistema (IV A).") / 100
-# Estimativa de quanto do DAS corresponde a impostos substituídos (PIS/COFINS/ICMS/ISS)
-# Isso varia muito, mas vamos usar uma média para simulação: ~30% a 40% do valor do DAS.
 percentual_transferivel_simples = st.sidebar.slider("% do DAS que vira Crédito (Hoje)", 0, 100, 35, help="Estimativa de qual fatia do seu DAS equivale a ISS/ICMS transferível.") / 100
 
 # Dados Simplificados das Tabelas (Vigentes)
@@ -68,21 +68,16 @@ while data_atual <= data_fim:
     aliq_efetiva, _ = calcular_simples(rbt12_atual, tabelas[anexo])
     das_pagar = fat_mensal * aliq_efetiva
     
-    # 3. Comparativo de Créditos (Competitividade)
-    # Cenário A: Mantém Simples (Credito é uma fração do que pagou)
+    # 3. Comparativo de Créditos
     credito_gerado_simples = das_pagar * percentual_transferivel_simples
-    
-    # Cenário B: Regime Normal/Híbrido (Credito Cheio sobre o faturamento)
-    # Nota: No híbrido pagaria mais imposto, mas aqui focamos no crédito gerado pro cliente.
     credito_gerado_full = fat_mensal * aliq_ibs_cbs
     
-    meses.append(data_atual.strftime("%m/%Y"))
+    meses.append(data_atual.strftime("%Y-%m")) # Formato melhor para ordenação
     faturamentos.append(fat_mensal)
     impostos_simples.append(das_pagar)
     creditos_simples.append(credito_gerado_simples)
     creditos_full.append(credito_gerado_full)
     
-    # Avança Data
     prox_mes = data_atual.month + 1
     prox_ano = data_atual.year + (1 if prox_mes > 12 else 0)
     prox_mes = 1 if prox_mes > 12 else prox_mes
@@ -92,37 +87,88 @@ df = pd.DataFrame({
     "Mês": meses,
     "Faturamento": faturamentos,
     "DAS a Pagar": impostos_simples,
-    "Crédito Gerado (Simples)": creditos_simples,
-    "Crédito Gerado (Regime Normal)": creditos_full
+    "Crédito Simples": creditos_simples,
+    "Crédito Normal": creditos_full
 })
 
-# --- 3. DASHBOARD ---
+# --- 3. DASHBOARD VISUAL (PLOTLY) ---
 
-tab1, tab2 = st.tabs(["💰 Fluxo de Caixa (Impostos)", "🤝 Competitividade (Créditos)"])
+tab1, tab2 = st.tabs(["💰 Fluxo de Caixa (Eixo Duplo)", "🤝 Competitividade (Gap de Crédito)"])
 
 with tab1:
-    col1, col2 = st.columns(2)
-    col1.metric("Total DAS Projetado (até 2033)", f"R$ {sum(impostos_simples):,.2f}")
-    col2.metric("Faturamento Acumulado", f"R$ {sum(faturamentos):,.2f}")
+    st.subheader("Evolução: Faturamento vs. Imposto a Pagar")
     
-    st.subheader("Evolução do Pagamento de Impostos")
-    st.line_chart(df, x="Mês", y="DAS a Pagar")
+    # Cria gráfico com 2 eixos Y
+    fig1 = make_subplots(specs=[[{"secondary_y": True}]])
+
+    # Adiciona Barras de Faturamento (Eixo Esquerdo)
+    fig1.add_trace(
+        go.Bar(x=df["Mês"], y=df["Faturamento"], name="Faturamento (R$)", marker_color='#dbeafe', opacity=0.6),
+        secondary_y=False,
+    )
+
+    # Adiciona Linha de Imposto (Eixo Direito)
+    fig1.add_trace(
+        go.Scatter(x=df["Mês"], y=df["DAS a Pagar"], name="Imposto (DAS)", mode='lines+markers', line=dict(color='#dc2626', width=3)),
+        secondary_y=True,
+    )
+
+    # Configurações de Layout
+    fig1.update_layout(
+        title_text="Faturamento (Barras) vs Imposto (Linha)",
+        hovermode="x unified"
+    )
+    fig1.update_yaxes(title_text="<b>Faturamento</b>", secondary_y=False)
+    fig1.update_yaxes(title_text="<b>Imposto a Pagar</b>", secondary_y=True)
+
+    st.plotly_chart(fig1, use_container_width=True)
+    
+    col1, col2 = st.columns(2)
+    col1.metric("Total Faturamento", f"R$ {sum(faturamentos):,.2f}")
+    col2.metric("Total Impostos", f"R$ {sum(impostos_simples):,.2f}")
 
 with tab2:
-    st.markdown("### Por que isso importa?")
-    st.write("""
-    Grandes empresas (seus clientes) vão preferir fornecedores que geram mais crédito de IBS/CBS.
-    O gráfico abaixo mostra a diferença entre o crédito que você gera hoje (Simples) e o que geraria no Regime Normal.
-    **Se a distância for muito grande, você corre risco de perder contratos B2B.**
-    """)
-    
-    # Gráfico comparativo
-    chart_data = df[["Mês", "Crédito Gerado (Simples)", "Crédito Gerado (Regime Normal)"]]
-    st.line_chart(chart_data, x="Mês", color=["#FF4B4B", "#00CC96"]) # Vermelho Simples, Verde Normal
-    
-    diferenca_total = sum(creditos_full) - sum(creditos_simples)
-    st.warning(f"⚠️ **Gap de Competitividade:** Seu cliente deixaria de recuperar **R$ {diferenca_total:,.2f}** em créditos ao longo do período comprando de você no modelo atual versus um fornecedor do Regime Normal.")
+    st.subheader("O 'Gap' de Competitividade: Créditos Tributários")
+    st.write("A área vermelha abaixo representa o **crédito que seu cliente deixa de ganhar** comprando de você (Simples) em comparação a um fornecedor do Regime Normal.")
 
-# Tabela final
+    fig2 = go.Figure()
+
+    # Linha Superior (Regime Normal - Crédito Cheio)
+    fig2.add_trace(go.Scatter(
+        x=df["Mês"], y=df["Crédito Normal"],
+        name="Crédito Gerado (Regime Normal)",
+        mode='lines',
+        line=dict(color='green', width=2),
+        fill=None
+    ))
+
+    # Linha Inferior (Simples - Crédito Reduzido)
+    # O 'fill=tonexty' preenche o espaço até a linha anterior (a verde), criando a área visual do GAP
+    fig2.add_trace(go.Scatter(
+        x=df["Mês"], y=df["Crédito Simples"],
+        name="Crédito Gerado (Simples Nacional)",
+        mode='lines',
+        line=dict(color='red', width=2),
+        fill='tonexty', # Preenche a área até a linha verde
+        fillcolor='rgba(255, 0, 0, 0.2)' # Vermelho transparente
+    ))
+
+    fig2.update_layout(
+        title="Diferença de Recuperação de Crédito para o Cliente",
+        yaxis_title="Valor do Crédito (R$)",
+        hovermode="x unified"
+    )
+
+    st.plotly_chart(fig2, use_container_width=True)
+    
+    diferenca = sum(creditos_full) - sum(creditos_simples)
+    st.error(f"Perda Total de Crédito para o Cliente: R$ {diferenca:,.2f}")
+
+# Tabela detalhada
 with st.expander("Ver Tabela de Dados Completa"):
-    st.dataframe(df.style.format("R$ {:,.2f}", subset=df.columns[1:]))
+    st.dataframe(df.style.format({
+        "Faturamento": "R$ {:,.2f}",
+        "DAS a Pagar": "R$ {:,.2f}",
+        "Crédito Simples": "R$ {:,.2f}",
+        "Crédito Normal": "R$ {:,.2f}"
+    }))
